@@ -1,0 +1,1 @@
+"""Millionsight — bare-minimum affiliate tracking server."""
