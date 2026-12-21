@@ -19,6 +19,13 @@ COLUMNS = {
         ("device", "VARCHAR(40)"),
         ("os", "VARCHAR(40)"),
         ("source", "VARCHAR(80)"),
+        ("aff_click_id", "VARCHAR(120)"),
+        ("aff_sub1", "VARCHAR(120)"),
+        ("aff_sub2", "VARCHAR(120)"),
+        ("aff_sub3", "VARCHAR(120)"),
+        ("aff_sub4", "VARCHAR(120)"),
+        ("aff_sub5", "VARCHAR(120)"),
+        ("referrer", "TEXT"),
     ],
     "conversions": [
         ("payout_status", "VARCHAR(40) DEFAULT 'unpaid'"),
@@ -26,6 +33,18 @@ COLUMNS = {
         ("payout_id", "INTEGER"),
         ("invoice_id", "INTEGER"),
         ("reviewed_at", "DATETIME"),
+        ("event", "VARCHAR(80)"),
+        ("sale", "FLOAT"),
+        ("currency", "VARCHAR(8)"),
+        ("adv_sub1", "VARCHAR(120)"),
+        ("adv_sub2", "VARCHAR(120)"),
+        ("adv_sub3", "VARCHAR(120)"),
+        ("adv_sub4", "VARCHAR(120)"),
+        ("adv_sub5", "VARCHAR(120)"),
+    ],
+    "advertisers": [
+        ("postback_secret", "VARCHAR(80)"),
+        ("postback_ip_allow", "TEXT"),
     ],
 }
 

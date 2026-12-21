@@ -56,6 +56,8 @@ class Advertiser(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     contact_email: Mapped[str | None] = mapped_column(String(200), nullable=True)
     status: Mapped[str] = mapped_column(String(40), default="active")
+    postback_secret: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    postback_ip_allow: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     offers: Mapped[list["Offer"]] = relationship(back_populates="advertiser")
@@ -111,6 +113,13 @@ class Click(Base):
     device: Mapped[str | None] = mapped_column(String(40), nullable=True)
     os: Mapped[str | None] = mapped_column(String(40), nullable=True)
     source: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    aff_click_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    aff_sub1: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    aff_sub2: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    aff_sub3: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    aff_sub4: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    aff_sub5: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    referrer: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     offer: Mapped[Offer] = relationship(back_populates="clicks")
@@ -132,6 +141,14 @@ class Conversion(Base):
     payout_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     invoice_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    event: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    sale: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    adv_sub1: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    adv_sub2: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    adv_sub3: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    adv_sub4: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    adv_sub5: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     click: Mapped[Click] = relationship(back_populates="conversion")
@@ -233,6 +250,22 @@ class AiMessage(Base):
     question: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
     facts_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class PostbackLog(Base):
+    __tablename__ = "postback_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    click_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    offer_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    advertiser_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    method: Mapped[str] = mapped_column(String(16), default="GET")
+    channel: Mapped[str] = mapped_column(String(20), default="s2s")
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ok: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(String(240), default="")
+    payload: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

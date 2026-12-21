@@ -13,6 +13,7 @@ from app.models import (  # noqa: F401
     Invoice,
     PasswordReset,
     Payout,
+    PostbackLog,
     ReconciliationRun,
 )
 from app.routers import admin, auth, intelligence, publisher, tracking
@@ -51,5 +52,7 @@ def root():
         "docs": "/docs",
         "click": "/c?o={offer_id}&a={affiliate_id}",
         "postback": "/postback?clickid={clickid}",
+        "pixel": "/pixel?clickid={clickid}",
+        "iframe": "/iframe?clickid={clickid}",
         "demo_landing": "/demo/landing",
     }

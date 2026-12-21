@@ -81,6 +81,8 @@ class AdvertiserIn(BaseModel):
     name: str
     contact_email: str | None = None
     status: str = "active"
+    postback_secret: str | None = None
+    postback_ip_allow: str | None = None
 
 
 class AdvertiserOut(AdvertiserIn):
@@ -158,7 +160,11 @@ class TrackingLinkOut(BaseModel):
     offer_id: int
     affiliate_id: int
     tracking_url: str
+    tracking_url_template: str
     postback_url_template: str
+    pixel_url_template: str
+    iframe_url_template: str
+    postback_secret: str | None = None
 
 
 class ClickOut(BaseModel):
@@ -170,6 +176,14 @@ class ClickOut(BaseModel):
     device: str | None = None
     os: str | None = None
     source: str | None = None
+    aff_click_id: str | None = None
+    aff_sub1: str | None = None
+    aff_sub2: str | None = None
+    aff_sub3: str | None = None
+    aff_sub4: str | None = None
+    aff_sub5: str | None = None
+    referrer: str | None = None
+    ip: str | None = None
     created_at: datetime | None = None
 
     model_config = {"from_attributes": True}
@@ -185,9 +199,61 @@ class ConversionOut(BaseModel):
     status: str
     payout_status: str = "unpaid"
     invoice_status: str = "unbilled"
+    event: str | None = None
+    sale: float | None = None
+    currency: str | None = None
+    adv_sub1: str | None = None
+    adv_sub2: str | None = None
+    adv_sub3: str | None = None
+    adv_sub4: str | None = None
+    adv_sub5: str | None = None
     created_at: datetime | None = None
 
     model_config = {"from_attributes": True}
+
+
+class PostbackLogOut(BaseModel):
+    id: int
+    click_id: str | None = None
+    offer_id: int | None = None
+    advertiser_id: int | None = None
+    method: str
+    channel: str
+    ip: str | None = None
+    ok: int
+    message: str
+    payload: str | None = None
+    created_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class PageOut(BaseModel):
+    items: list
+    total: int
+    limit: int
+    offset: int
+
+
+class ClickPageOut(BaseModel):
+    items: list[ClickOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class ConversionPageOut(BaseModel):
+    items: list[ConversionOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class PostbackLogPageOut(BaseModel):
+    items: list[PostbackLogOut]
+    total: int
+    limit: int
+    offset: int
 
 
 class ConversionReviewIn(BaseModel):

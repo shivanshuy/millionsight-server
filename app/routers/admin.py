@@ -1,7 +1,11 @@
+import csv
+import io
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi.responses import Response
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -26,6 +30,7 @@ from app.models import (
     Offer,
     PasswordReset,
     Payout,
+    PostbackLog,
     User,
 )
 from app.schemas import (
@@ -39,9 +44,13 @@ from app.schemas import (
     AffiliateOut,
     BalanceOut,
     ClickOut,
+    ClickPageOut,
     ConversionOut,
+    ConversionPageOut,
     ConversionReviewIn,
     InvoiceOut,
+    PostbackLogOut,
+    PostbackLogPageOut,
     OfferIn,
     OfferOut,
     PayoutOut,
@@ -72,7 +81,12 @@ def list_advertisers(_: str = Depends(require_admin), db: Session = Depends(get_
 
 @router.post("/advertisers", response_model=AdvertiserOut)
 def create_advertiser(body: AdvertiserIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
-    row = Advertiser(**body.model_dump())
+    payload = body.model_dump()
+    secret = (payload.get("postback_secret") or "").strip()
+    payload["postback_secret"] = secret or secrets.token_urlsafe(18)
+    allow = (payload.get("postback_ip_allow") or "").strip()
+    payload["postback_ip_allow"] = allow or None
+    row = Advertiser(**payload)
     db.add(row)
     try:
         db.commit()
@@ -223,7 +237,14 @@ def update_advertiser(
     row = db.get(Advertiser, advertiser_id)
     if not row:
         raise HTTPException(404, "Advertiser not found")
-    for key, value in body.model_dump().items():
+    payload = body.model_dump()
+    if payload.get("postback_secret") is None:
+        payload.pop("postback_secret", None)
+    else:
+        payload["postback_secret"] = (payload["postback_secret"] or "").strip() or None
+    if "postback_ip_allow" in payload:
+        payload["postback_ip_allow"] = (payload.get("postback_ip_allow") or "").strip() or None
+    for key, value in payload.items():
         setattr(row, key, value)
     try:
         db.commit()
@@ -456,11 +477,28 @@ def tracking_link(
     if offer.advertiser and offer.advertiser.status != "active":
         raise HTTPException(400, "Advertiser is not active")
     base = settings.public_base_url.rstrip("/")
+    secret = (offer.advertiser.postback_secret or "").strip() if offer.advertiser else ""
+    token_q = "&token={token}" if secret else ""
+    tracking_url = f"{base}/c?o={offer_id}&a={affiliate_id}"
+    macros = (
+        "clickid={clickid}&event={event}&sale={sale}&payout={payout}"
+        "&currency={currency}&adv_sub1={adv_sub1}&adv_sub2={adv_sub2}"
+        "&adv_sub3={adv_sub3}&adv_sub4={adv_sub4}&adv_sub5={adv_sub5}"
+        f"{token_q}"
+    )
     return TrackingLinkOut(
         offer_id=offer_id,
         affiliate_id=affiliate_id,
-        tracking_url=f"{base}/c?o={offer_id}&a={affiliate_id}",
-        postback_url_template=f"{base}/postback?clickid={{clickid}}",
+        tracking_url=tracking_url,
+        tracking_url_template=(
+            f"{tracking_url}&aff_click_id={{aff_click_id}}&aff_sub1={{aff_sub1}}"
+            "&aff_sub2={aff_sub2}&aff_sub3={aff_sub3}&aff_sub4={aff_sub4}"
+            "&aff_sub5={aff_sub5}&source={source}"
+        ),
+        postback_url_template=f"{base}/postback?{macros}",
+        pixel_url_template=f"{base}/pixel?{macros}",
+        iframe_url_template=f"{base}/iframe?{macros}",
+        postback_secret=secret or None,
     )
 
 
@@ -566,18 +604,227 @@ def stats(
     return rows
 
 
+def _page_limit(limit: int | None, default: int = 300) -> int:
+    value = default if limit is None else limit
+    return max(1, min(value, 1000))
+
+
+def _page_offset(offset: int | None) -> int:
+    return max(0, offset or 0)
+
+
+def _click_filters(
+    *,
+    start: datetime | None,
+    end: datetime | None,
+    offer_id: int | None,
+    affiliate_id: int | None,
+    country: str | None,
+    device: str | None,
+    q: str | None,
+):
+    clauses = list(_in_range(Click.created_at, start, end))
+    if offer_id:
+        clauses.append(Click.offer_id == offer_id)
+    if affiliate_id:
+        clauses.append(Click.affiliate_id == affiliate_id)
+    if country:
+        clauses.append(func.lower(Click.country) == country.strip().lower())
+    if device:
+        clauses.append(func.lower(Click.device) == device.strip().lower())
+    needle = (q or "").strip().lower()
+    if needle:
+        like = f"%{needle}%"
+        clauses.append(
+            or_(
+                func.lower(Click.click_id).like(like),
+                func.lower(func.coalesce(Click.aff_click_id, "")).like(like),
+                func.lower(func.coalesce(Click.aff_sub1, "")).like(like),
+                func.lower(func.coalesce(Click.aff_sub2, "")).like(like),
+                func.lower(func.coalesce(Click.source, "")).like(like),
+                func.lower(func.coalesce(Click.ip, "")).like(like),
+            )
+        )
+    return clauses
+
+
+def _conversion_filters(
+    *,
+    start: datetime | None,
+    end: datetime | None,
+    offer_id: int | None,
+    affiliate_id: int | None,
+    status: str | None,
+    q: str | None,
+):
+    clauses = list(_in_range(Conversion.created_at, start, end))
+    if offer_id:
+        clauses.append(Conversion.offer_id == offer_id)
+    if affiliate_id:
+        clauses.append(Conversion.affiliate_id == affiliate_id)
+    if status:
+        clauses.append(Conversion.status == status)
+    needle = (q or "").strip().lower()
+    if needle:
+        like = f"%{needle}%"
+        clauses.append(
+            or_(
+                func.lower(Conversion.click_id).like(like),
+                func.lower(func.coalesce(Conversion.event, "")).like(like),
+                func.lower(func.coalesce(Conversion.adv_sub1, "")).like(like),
+            )
+        )
+    return clauses
+
+
+def _csv_file(filename: str, headers: list[str], rows: list[list]) -> Response:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    writer.writerows(rows)
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/clicks", response_model=list[ClickOut])
 def list_clicks(
     _: str = Depends(require_admin),
     db: Session = Depends(get_db),
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    affiliate_id: int | None = Query(None),
+    country: str | None = Query(None),
+    device: str | None = Query(None),
+    q: str | None = Query(None),
+    limit: int | None = Query(None),
+    offset: int | None = Query(None),
 ):
     start = _parse_bound(date_from)
     end = _parse_bound(date_to, end=True)
+    clauses = _click_filters(
+        start=start,
+        end=end,
+        offer_id=offer_id,
+        affiliate_id=affiliate_id,
+        country=country,
+        device=device,
+        q=q,
+    )
     return db.scalars(
-        select(Click).where(*_in_range(Click.created_at, start, end)).order_by(Click.id.desc()).limit(300)
+        select(Click)
+        .where(*clauses)
+        .order_by(Click.id.desc())
+        .offset(_page_offset(offset))
+        .limit(_page_limit(limit))
     ).all()
+
+
+@router.get("/clicks/page", response_model=ClickPageOut)
+def page_clicks(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    affiliate_id: int | None = Query(None),
+    country: str | None = Query(None),
+    device: str | None = Query(None),
+    q: str | None = Query(None),
+    limit: int | None = Query(50),
+    offset: int | None = Query(0),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _click_filters(
+        start=start,
+        end=end,
+        offer_id=offer_id,
+        affiliate_id=affiliate_id,
+        country=country,
+        device=device,
+        q=q,
+    )
+    page_limit = _page_limit(limit, default=50)
+    page_offset = _page_offset(offset)
+    total = db.scalar(select(func.count(Click.id)).where(*clauses)) or 0
+    items = db.scalars(
+        select(Click).where(*clauses).order_by(Click.id.desc()).offset(page_offset).limit(page_limit)
+    ).all()
+    return ClickPageOut(items=items, total=total, limit=page_limit, offset=page_offset)
+
+
+@router.get("/clicks.csv")
+def export_clicks(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    affiliate_id: int | None = Query(None),
+    country: str | None = Query(None),
+    device: str | None = Query(None),
+    q: str | None = Query(None),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _click_filters(
+        start=start,
+        end=end,
+        offer_id=offer_id,
+        affiliate_id=affiliate_id,
+        country=country,
+        device=device,
+        q=q,
+    )
+    rows = db.scalars(select(Click).where(*clauses).order_by(Click.id.desc()).limit(5000)).all()
+    return _csv_file(
+        "clicks.csv",
+        [
+            "id",
+            "click_id",
+            "offer_id",
+            "affiliate_id",
+            "aff_click_id",
+            "aff_sub1",
+            "aff_sub2",
+            "aff_sub3",
+            "aff_sub4",
+            "aff_sub5",
+            "country",
+            "device",
+            "os",
+            "source",
+            "ip",
+            "referrer",
+            "created_at",
+        ],
+        [
+            [
+                row.id,
+                row.click_id,
+                row.offer_id,
+                row.affiliate_id,
+                row.aff_click_id or "",
+                row.aff_sub1 or "",
+                row.aff_sub2 or "",
+                row.aff_sub3 or "",
+                row.aff_sub4 or "",
+                row.aff_sub5 or "",
+                row.country or "",
+                row.device or "",
+                row.os or "",
+                row.source or "",
+                row.ip or "",
+                row.referrer or "",
+                row.created_at.isoformat() if row.created_at else "",
+            ]
+            for row in rows
+        ],
+    )
 
 
 @router.get("/conversions", response_model=list[ConversionOut])
@@ -587,13 +834,240 @@ def list_conversions(
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
     status: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    affiliate_id: int | None = Query(None),
+    q: str | None = Query(None),
+    limit: int | None = Query(None),
+    offset: int | None = Query(None),
 ):
     start = _parse_bound(date_from)
     end = _parse_bound(date_to, end=True)
-    query = select(Conversion).where(*_in_range(Conversion.created_at, start, end))
-    if status:
-        query = query.where(Conversion.status == status)
-    return db.scalars(query.order_by(Conversion.id.desc()).limit(300)).all()
+    clauses = _conversion_filters(
+        start=start,
+        end=end,
+        offer_id=offer_id,
+        affiliate_id=affiliate_id,
+        status=status,
+        q=q,
+    )
+    return db.scalars(
+        select(Conversion)
+        .where(*clauses)
+        .order_by(Conversion.id.desc())
+        .offset(_page_offset(offset))
+        .limit(_page_limit(limit))
+    ).all()
+
+
+@router.get("/conversions/page", response_model=ConversionPageOut)
+def page_conversions(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    status: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    affiliate_id: int | None = Query(None),
+    q: str | None = Query(None),
+    limit: int | None = Query(50),
+    offset: int | None = Query(0),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _conversion_filters(
+        start=start,
+        end=end,
+        offer_id=offer_id,
+        affiliate_id=affiliate_id,
+        status=status,
+        q=q,
+    )
+    page_limit = _page_limit(limit, default=50)
+    page_offset = _page_offset(offset)
+    total = db.scalar(select(func.count(Conversion.id)).where(*clauses)) or 0
+    items = db.scalars(
+        select(Conversion).where(*clauses).order_by(Conversion.id.desc()).offset(page_offset).limit(page_limit)
+    ).all()
+    return ConversionPageOut(items=items, total=total, limit=page_limit, offset=page_offset)
+
+
+@router.get("/conversions.csv")
+def export_conversions(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    status: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    affiliate_id: int | None = Query(None),
+    q: str | None = Query(None),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _conversion_filters(
+        start=start,
+        end=end,
+        offer_id=offer_id,
+        affiliate_id=affiliate_id,
+        status=status,
+        q=q,
+    )
+    rows = db.scalars(select(Conversion).where(*clauses).order_by(Conversion.id.desc()).limit(5000)).all()
+    return _csv_file(
+        "conversions.csv",
+        [
+            "id",
+            "click_id",
+            "offer_id",
+            "affiliate_id",
+            "revenue",
+            "payout",
+            "status",
+            "event",
+            "sale",
+            "currency",
+            "adv_sub1",
+            "adv_sub2",
+            "adv_sub3",
+            "adv_sub4",
+            "adv_sub5",
+            "created_at",
+        ],
+        [
+            [
+                row.id,
+                row.click_id,
+                row.offer_id,
+                row.affiliate_id,
+                row.revenue,
+                row.payout,
+                row.status,
+                row.event or "",
+                row.sale if row.sale is not None else "",
+                row.currency or "",
+                row.adv_sub1 or "",
+                row.adv_sub2 or "",
+                row.adv_sub3 or "",
+                row.adv_sub4 or "",
+                row.adv_sub5 or "",
+                row.created_at.isoformat() if row.created_at else "",
+            ]
+            for row in rows
+        ],
+    )
+
+
+def _postback_filters(
+    *,
+    start: datetime | None,
+    end: datetime | None,
+    offer_id: int | None,
+    ok: int | None,
+    q: str | None,
+):
+    clauses = list(_in_range(PostbackLog.created_at, start, end))
+    if offer_id:
+        clauses.append(PostbackLog.offer_id == offer_id)
+    if ok is not None:
+        clauses.append(PostbackLog.ok == ok)
+    needle = (q or "").strip().lower()
+    if needle:
+        like = f"%{needle}%"
+        clauses.append(
+            or_(
+                func.lower(func.coalesce(PostbackLog.click_id, "")).like(like),
+                func.lower(func.coalesce(PostbackLog.message, "")).like(like),
+                func.lower(func.coalesce(PostbackLog.ip, "")).like(like),
+            )
+        )
+    return clauses
+
+
+@router.get("/postbacks", response_model=list[PostbackLogOut])
+def list_postbacks(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    ok: int | None = Query(None),
+    q: str | None = Query(None),
+    limit: int | None = Query(None),
+    offset: int | None = Query(None),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _postback_filters(start=start, end=end, offer_id=offer_id, ok=ok, q=q)
+    return db.scalars(
+        select(PostbackLog)
+        .where(*clauses)
+        .order_by(PostbackLog.id.desc())
+        .offset(_page_offset(offset))
+        .limit(_page_limit(limit))
+    ).all()
+
+
+@router.get("/postbacks/page", response_model=PostbackLogPageOut)
+def page_postbacks(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    ok: int | None = Query(None),
+    q: str | None = Query(None),
+    limit: int | None = Query(50),
+    offset: int | None = Query(0),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _postback_filters(start=start, end=end, offer_id=offer_id, ok=ok, q=q)
+    page_limit = _page_limit(limit, default=50)
+    page_offset = _page_offset(offset)
+    total = db.scalar(select(func.count(PostbackLog.id)).where(*clauses)) or 0
+    items = db.scalars(
+        select(PostbackLog)
+        .where(*clauses)
+        .order_by(PostbackLog.id.desc())
+        .offset(page_offset)
+        .limit(page_limit)
+    ).all()
+    return PostbackLogPageOut(items=items, total=total, limit=page_limit, offset=page_offset)
+
+
+@router.get("/postbacks.csv")
+def export_postbacks(
+    _: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    offer_id: int | None = Query(None),
+    ok: int | None = Query(None),
+    q: str | None = Query(None),
+):
+    start = _parse_bound(date_from)
+    end = _parse_bound(date_to, end=True)
+    clauses = _postback_filters(start=start, end=end, offer_id=offer_id, ok=ok, q=q)
+    rows = db.scalars(select(PostbackLog).where(*clauses).order_by(PostbackLog.id.desc()).limit(5000)).all()
+    return _csv_file(
+        "postbacks.csv",
+        ["id", "click_id", "offer_id", "advertiser_id", "method", "channel", "ip", "ok", "message", "created_at"],
+        [
+            [
+                row.id,
+                row.click_id or "",
+                row.offer_id or "",
+                row.advertiser_id or "",
+                row.method,
+                row.channel,
+                row.ip or "",
+                row.ok,
+                row.message,
+                row.created_at.isoformat() if row.created_at else "",
+            ]
+            for row in rows
+        ],
+    )
 
 
 def _review_conversion(db: Session, conversion_id: int, status: str) -> Conversion:
